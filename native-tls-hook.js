@@ -69,18 +69,32 @@ const PSK_IDENTITY = Memory.allocUtf8String('PSK_IDENTITY_PLACEHOLDER');
 
 // BoringSSL's libssl uses some functions from libcrypto, which may be a separate module, as on
 // Android. Frida (17.30+) only searches a module's own exports on ELF, so for these we also check
-// its direct dependencies, matching what dlsym would do. Darwin always used the module's own
-// exports only, so we keep that there.
+// the modules it's linked against, matching what dlsym would do. Darwin always used the module's
+// own exports only, so we keep that there.
 function findCallableExport(targetModule, name) {
     const ownExport = targetModule.findExportByName(name);
     if (ownExport || Process.platform === 'darwin') return ownExport;
 
-    for (const dependency of targetModule.enumerateDependencies()) {
-        const dependencyModule = Process.findModuleByName(getModuleName(dependency.name));
-        const dependencyExport = dependencyModule?.findExportByName(name);
+    for (const dependency of getLinkedModules(targetModule)) {
+        const dependencyExport = dependency.findExportByName(name);
         if (dependencyExport) return dependencyExport;
     }
     return null;
+}
+
+// Several copies of a library can be loaded at once (e.g. Android's platform & APEX libcrypto.so)
+// so we find dependencies by where the target's imports were actually bound, not by name.
+const linkedModulesCache = new Map();
+function getLinkedModules(targetModule) {
+    if (!linkedModulesCache.has(targetModule.path)) {
+        const linkedModules = new Map();
+        for (const { address } of targetModule.enumerateImports()) {
+            const module = address && Process.findModuleByAddress(address);
+            if (module && module.path !== targetModule.path) linkedModules.set(module.path, module);
+        }
+        linkedModulesCache.set(targetModule.path, [...linkedModules.values()]);
+    }
+    return linkedModulesCache.get(targetModule.path);
 }
 
 function getCallableExport(targetModule, name) {
